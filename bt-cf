@@ -57,14 +57,17 @@ COLOR_RED = "\033[31m"
 COLOR_YELLOW = "\033[33m"
 COLOR_BLUE = "\033[36m"
 COLOR_ORANGE = "\033[38;5;208m"
+COLOR_GRAY = "\033[90m"
 COLOR_BOLD = "\033[1m"
 COLOR_RESET = "\033[0m"
+BG_ZEBRA = "\033[48;5;236m"
 
 def c_green(t): return f"{COLOR_GREEN}{t}{COLOR_RESET}"
 def c_red(t): return f"{COLOR_RED}{t}{COLOR_RESET}"
 def c_yellow(t): return f"{COLOR_YELLOW}{t}{COLOR_RESET}"
 def c_blue(t): return f"{COLOR_BLUE}{t}{COLOR_RESET}"
 def c_orange(t): return f"{COLOR_ORANGE}{t}{COLOR_RESET}"
+def c_gray(t): return f"{COLOR_GRAY}{t}{COLOR_RESET}"
 def c_bold(t): return f"{COLOR_BOLD}{t}{COLOR_RESET}"
 
 
@@ -1339,6 +1342,9 @@ def cmd_list(args, mgr):
     print(c_bold(header_line))
     print("-" * line_len)
 
+    row_count = 0
+    divider_line = c_gray("-" * line_len)
+
     for s in sites:
         sid = s.get('id')
         primary_name = s.get('name', '').strip()
@@ -1413,7 +1419,21 @@ def cmd_list(args, mgr):
                 pad_visible(zt_txt, col_w[6], align='center'),
                 pad_visible(proxy_txt, col_w[7])
             ])
+
+            # 方案2: 行间微弱分隔细线 (首行前不打印)
+            if row_count > 0:
+                print(divider_line)
+
+            # 方案1: 隔行斑马纹底色 (奇数行添加暗灰背景高亮)
+            v_len = visible_len(row_str)
+            if v_len < line_len:
+                row_str += ' ' * (line_len - v_len)
+
+            if row_count % 2 == 1:
+                row_str = BG_ZEBRA + row_str.replace(COLOR_RESET, COLOR_RESET + BG_ZEBRA) + COLOR_RESET
+
             print(row_str)
+            row_count += 1
 
     print("-" * line_len)
     app_name = mgr.get_app_name()
