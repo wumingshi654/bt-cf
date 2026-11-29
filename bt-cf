@@ -19,6 +19,7 @@ import argparse
 import subprocess
 import socket
 import glob
+import sqlite3
 
 # 动态确保使用 Python 3
 if sys.version_info[0] < 3:
@@ -745,6 +746,114 @@ def extract_proxy_port(proxy_val, current_ip=None):
         return 'EXTERNAL', clean
 
 
+def get_firewall_status_and_ports():
+    """
+    检查 aaPanel 及系统防火墙状态与开放端口清单：
+    1. 优先读取 aaPanel 数据库 (default.db) 中的 firewall_new 与 firewall 规则表
+    2. 同步读取系统底层活跃防火墙 (UFW / Firewalld) 的放行规则
+    3. 支持单端口、端口区间 (如 46000-48000 / 39000:40000) 与逗号分隔多端口
+    返回: (firewall_enabled, open_ports_set, open_ranges_list)
+    """
+    firewall_enabled = True
+    open_ports = set()
+    open_ranges = []
+
+    # 1. 检查底层系统防火墙服务状态与规则 (UFW / Firewalld)
+    try:
+        p = subprocess.run(['ufw', 'status'], capture_output=True, text=True, timeout=2)
+        if p.returncode == 0:
+            if 'Status: inactive' in p.stdout:
+                firewall_enabled = False
+            else:
+                for line in p.stdout.splitlines():
+                    if 'ALLOW' in line:
+                        m = re.match(r'^\s*(\d+)(?:/([a-z0-9]+))?\s+ALLOW', line, re.I)
+                        if m:
+                            open_ports.add(int(m.group(1)))
+                        m_range = re.match(r'^\s*(\d+)[:\-](\d+)(?:/([a-z0-9]+))?\s+ALLOW', line, re.I)
+                        if m_range:
+                            open_ranges.append((int(m_range.group(1)), int(m_range.group(2))))
+    except Exception:
+        pass
+
+    try:
+        p = subprocess.run(['firewall-cmd', '--state'], capture_output=True, text=True, timeout=2)
+        if p.returncode == 0:
+            if 'running' in p.stdout:
+                p2 = subprocess.run(['firewall-cmd', '--list-ports'], capture_output=True, text=True, timeout=2)
+                if p2.returncode == 0:
+                    for item in p2.stdout.split():
+                        port_proto = item.split('/')[0]
+                        if '-' in port_proto:
+                            parts = port_proto.split('-')
+                            if parts[0].isdigit() and parts[1].isdigit():
+                                open_ranges.append((int(parts[0]), int(parts[1])))
+                        elif port_proto.isdigit():
+                            open_ports.add(int(port_proto))
+            elif 'not running' in p.stdout:
+                firewall_enabled = False
+    except Exception:
+        pass
+
+    # 2. 查询 aaPanel 本地数据库 (default.db)
+    db_path = '/www/server/panel/data/default.db'
+    if os.path.exists(db_path):
+        try:
+            conn = sqlite3.connect(db_path)
+            c = conn.cursor()
+            # 检查 firewall_new 表 (aaPanel 新版安全防火墙规则)
+            c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='firewall_new'")
+            if c.fetchone():
+                c.execute("SELECT ports, types FROM firewall_new WHERE types='accept'")
+                for ports, types in c.fetchall():
+                    ports = str(ports).strip()
+                    if '-' in ports or ':' in ports:
+                        sep = '-' if '-' in ports else ':'
+                        parts = ports.split(sep)
+                        if parts[0].isdigit() and parts[1].isdigit():
+                            open_ranges.append((int(parts[0]), int(parts[1])))
+                    elif ',' in ports:
+                        for sub in ports.split(','):
+                            if sub.strip().isdigit():
+                                open_ports.add(int(sub.strip()))
+                    elif ports.isdigit():
+                        open_ports.add(int(ports))
+            # 检查旧版 firewall 表
+            c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='firewall'")
+            if c.fetchone():
+                c.execute("SELECT port FROM firewall")
+                for (port,) in c.fetchall():
+                    port = str(port).strip()
+                    if '-' in port or ':' in port:
+                        sep = '-' if '-' in port else ':'
+                        parts = port.split(sep)
+                        if parts[0].isdigit() and parts[1].isdigit():
+                            open_ranges.append((int(parts[0]), int(parts[1])))
+                    elif port.isdigit():
+                        open_ports.add(int(port))
+            conn.close()
+        except Exception:
+            pass
+
+    return firewall_enabled, open_ports, open_ranges
+
+
+def is_port_open_in_firewall(port, firewall_enabled, open_ports, open_ranges):
+    """判断指定端口是否在防火墙中开放"""
+    if not firewall_enabled:
+        return True
+    try:
+        p = int(port)
+    except (ValueError, TypeError):
+        return False
+    if p in open_ports:
+        return True
+    for start, end in open_ranges:
+        if start <= p <= end:
+            return True
+    return False
+
+
 def normalize_proxy_target(proxy_target):
     """
     标准化反向代理目标：
@@ -1209,9 +1318,10 @@ def cmd_list(args, mgr):
                     }
 
     listening_procs = get_listening_processes()
+    fw_enabled, fw_open_ports, fw_open_ranges = get_firewall_status_and_ports()
 
     print(f"\n{c_bold('aaPanel 站点域名与 Cloudflare 状态清单:')}")
-    col_w = [4, 25, 4, 12, 22, 10, 8]
+    col_w = [4, 25, 4, 12, 22, 6, 10, 8]
     line_len = sum(col_w) + (len(col_w) - 1) * 2
 
     header_line = "  ".join([
@@ -1220,8 +1330,9 @@ def cmd_list(args, mgr):
         pad_visible("状态", col_w[2], align='center'),
         pad_visible("反代目标", col_w[3]),
         pad_visible("反代进程", col_w[4]),
-        pad_visible("Zero Trust", col_w[5], align='center'),
-        pad_visible("小橙云", col_w[6])
+        pad_visible("防火墙", col_w[5], align='center'),
+        pad_visible("Zero Trust", col_w[6], align='center'),
+        pad_visible("小橙云", col_w[7])
     ])
 
     print("-" * line_len)
@@ -1258,7 +1369,7 @@ def cmd_list(args, mgr):
             else:
                 proxy_display = "-"
 
-            # 反代端口运行进程信息
+            # 反代端口运行进程信息 与 防火墙开放状态
             target_type, port_or_host = extract_proxy_port(proxy_val, current_ip)
             if target_type == 'LOCAL':
                 if port_or_host in listening_procs:
@@ -1268,10 +1379,17 @@ def cmd_list(args, mgr):
                     proc_display = c_green(proc_info)
                 else:
                     proc_display = c_red("🔴 未监听")
+
+                if is_port_open_in_firewall(port_or_host, fw_enabled, fw_open_ports, fw_open_ranges):
+                    fw_display = c_green("✅")
+                else:
+                    fw_display = c_red("❌")
             elif target_type == 'EXTERNAL':
                 proc_display = c_blue("🌐 外部目标")
+                fw_display = "-"
             else:
                 proc_display = "-"
+                fw_display = "-"
 
             is_zt = dom_lower in zt_domains_set
             zt_txt = c_green("🔒") if is_zt else c_yellow("⚪")
@@ -1291,8 +1409,9 @@ def cmd_list(args, mgr):
                 pad_visible(status_col, col_w[2], align='center'),
                 pad_visible(proxy_display, col_w[3]),
                 pad_visible(proc_display, col_w[4]),
-                pad_visible(zt_txt, col_w[5], align='center'),
-                pad_visible(proxy_txt, col_w[6])
+                pad_visible(fw_display, col_w[5], align='center'),
+                pad_visible(zt_txt, col_w[6], align='center'),
+                pad_visible(proxy_txt, col_w[7])
             ])
             print(row_str)
 
@@ -1767,7 +1886,7 @@ def main():
   bt-cf add test.example.com -p 8123         # 建站 + 反代到8123 + 默认SSL + 开启小橙云 + 加ZT
   bt-cf add api.example.com --no-zt          # 开启小橙云，但不加入 Zero Trust
   bt-cf add direct.example.com --no-proxy    # 仅普通DNS解析(直连)，加入 Zero Trust
-  bt-cf list                                 # 列出所有域名、反代端口、Zero Trust及DNS状态
+  bt-cf list                                 # 列出所有域名、反代端口、防火墙及Zero Trust状态
   bt-cf proxy 26 8123                        # 通过站点 ID 修改反代端口为 8123
   bt-cf proxy app.example.com 8123           # 通过域名修改反代端口为 8123
   bt-cf check                                # 检查解析到本机但 aaPanel 未添加的孤立域名
@@ -1800,7 +1919,7 @@ def main():
     p_add.add_argument("--skip-cf", action="store_true", help="仅创建本地 aaPanel 站点，跳过 Cloudflare 同步")
 
     # 2. list
-    subparsers.add_parser("list", help="列出 aaPanel 所有域名及其 Zero Trust 与 DNS 状态")
+    subparsers.add_parser("list", help="列出 aaPanel 所有域名、反代目标、进程、防火墙及 Zero Trust/DNS 状态")
 
     # 3. check
     subparsers.add_parser("check", help="检查 Cloudflare 上解析到本机的域名，但在 aaPanel 上不存在的记录")

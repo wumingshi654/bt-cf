@@ -20,7 +20,7 @@
 - **快速修改反代端口 (`proxy`)**：支持通过站点 ID 或域名一键更改反代端口或目标地址，自动保留自定义规则、校验 Nginx 语法并重载生效。
 - **一键自更新 (`update`)**：直接在终端执行 `bt-cf update` 即可毫秒级从 GitHub 拉取最新脚本并热替换，无需重新运行安装流程。
 - **域名一致性核查 (`check`)**：自动扫描 Cloudflare 中已解析到当前 VPS 但 aaPanel 尚未建站的“孤儿域名”，并提供一键建站建议。
-- **直观列表展示 (`list`)**：紧凑型终端全彩表格对齐输出，直接从 Web 服务器真实配置文件解析反代端口，并实时探测监听进程（支持 Docker 容器名、Python/Node 脚本及未监听告警）与 Zero Trust / 小橙云状态。
+- **直观列表展示 (`list`)**：紧凑型终端全彩表格对齐输出，直接从 Web 服务器真实配置文件解析反代端口，实时探测监听进程（支持 Docker 容器名、Python/Node 脚本及未监听告警）、检查 aaPanel 及系统防火墙端口放行状态（✅/❌），以及展示 Zero Trust / 小橙云状态。
 - **纯净稳健**：独立运行，完全不修改 aaPanel 系统文件，杜绝 502 Bad Gateway 隐患，面板升级无感知。
 
 ---
@@ -85,7 +85,7 @@ bt-cf status
 ## 📖 命令使用指南
 
 ### 1. 查看所有站点状态 (`list`)
-输出当前 VPS 上 aaPanel 站点清单、真实反代目标、端口运行进程（支持 Docker 容器与原生进程识别）以及 Cloudflare Zero Trust / 小橙云状态：
+输出当前 VPS 上 aaPanel 站点清单、真实反代目标、端口运行进程（支持 Docker 容器与原生进程识别）、防火墙端口开放状态以及 Cloudflare Zero Trust / 小橙云状态：
 ```bash
 bt-cf list
 ```
